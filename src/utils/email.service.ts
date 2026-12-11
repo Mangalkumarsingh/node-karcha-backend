@@ -92,14 +92,17 @@ export class EmailService {
     const resend = this.getResendClient();
     if (resend) {
       try {
-        await resend.emails.send({
+        const { error } = await resend.emails.send({
           from: fromAddress,
           to,
           subject,
           html: htmlBody,
           text: textBody,
         });
-        return;
+        if (!error) {
+          return;
+        }
+        console.error("[EmailService] Resend send error:", error);
       } catch (error) {
         console.error("[EmailService] Resend send error:", error);
       }
