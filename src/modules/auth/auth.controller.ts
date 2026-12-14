@@ -35,10 +35,13 @@ const phoneOtpVerifySchema = z.object({
 authRouter.post("/email/otp/request", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { email } = emailOtpRequestSchema.parse(req.body);
+    console.log(`[AuthController] /email/otp/request hit for: ${email}`);
     const clientIp = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress;
     const result = await AuthService.requestEmailOtp(email, clientIp);
+    console.log(`[AuthController] /email/otp/request success for: ${email}`);
     res.json(result);
   } catch (error) {
+    console.error(`[AuthController] /email/otp/request error:`, error);
     next(error);
   }
 });

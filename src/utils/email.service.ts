@@ -44,6 +44,7 @@ export class EmailService {
 
   public static async sendOtpEmail({ to, otp, expiresInMinutes }: SendOtpEmailParams): Promise<void> {
     const fromAddress = process.env.EMAIL_FROM_ADDRESS || "no-reply@kharcha.app";
+    console.log(`[EmailService] sendOtpEmail called -> to: ${to}, from: ${fromAddress}, otp: ${otp}`);
     const appName = "Kharcha";
     const subject = `Your ${appName} Verification Code: ${otp}`;
 
@@ -92,7 +93,7 @@ export class EmailService {
     const resend = this.getResendClient();
     if (resend) {
       try {
-        const { error } = await resend.emails.send({
+        const { data, error } = await resend.emails.send({
           from: fromAddress,
           to,
           subject,
@@ -100,6 +101,7 @@ export class EmailService {
           text: textBody,
         });
         if (!error) {
+          console.log("[EmailService] Resend send success:", data);
           return;
         }
         console.error("[EmailService] Resend send error:", error);
