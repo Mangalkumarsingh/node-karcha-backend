@@ -71,6 +71,15 @@ groupRouter.get("/", async (req: Request, res: Response, next: NextFunction) => 
   }
 });
 
+groupRouter.get("/friends", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const friends = await GroupMemberService.getFriends(req.user!.id);
+    res.json({ friends });
+  } catch (error) {
+    next(error);
+  }
+});
+
 groupRouter.get("/:groupId", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const groupId = req.params.groupId as string;
@@ -120,6 +129,46 @@ groupRouter.get("/:groupId/members", async (req: Request, res: Response, next: N
     const groupId = req.params.groupId as string;
     const result = await GroupMemberService.getGroupMembers(groupId, req.user!.id);
     res.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+groupRouter.post("/:groupId/members/request-otp", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const groupId = req.params.groupId as string;
+    const { email } = z.object({ email: z.string().email("Valid email address is required") }).parse(req.body);
+    const clientIp = (req.headers["x-forwarded-for"] as string) || req.socket.remoteAddress;
+    const result = await GroupMemberService.requestMemberEmailOtp(groupId, email, req.user!.id, clientIp);
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+groupRouter.post("/:groupId/members/verify-and-add", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const groupId = req.params.groupId as string;
+    const { email, otp, name } = z
+      .object({
+        email: z.string().email("Valid email address is required"),
+        otp: z.string().min(1, "OTP is required"),
+        name: z.string().optional(),
+      })
+      .parse(req.body);
+    const result = await GroupMemberService.verifyAndAddMemberByEmail(groupId, email, otp, req.user!.id, name);
+    res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+groupRouter.post("/:groupId/members/add-friend", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const groupId = req.params.groupId as string;
+    const { friendUserId } = z.object({ friendUserId: z.string().uuid("Valid friendUserId is required") }).parse(req.body);
+    const result = await GroupMemberService.addFriendToGroup(groupId, friendUserId, req.user!.id);
+    res.status(201).json(result);
   } catch (error) {
     next(error);
   }

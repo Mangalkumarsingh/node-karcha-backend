@@ -34,6 +34,8 @@ model User {
   groupMemberships    GroupMember[]
   settlementsSent     Settlement[]      @relation("SettlementFromUser")
   settlementsReceived Settlement[]      @relation("SettlementToUser")
+  friendships         Friendship[]      @relation("UserFriendships")
+  friendOf            Friendship[]      @relation("FriendOfUser")
 
   @@map("users")
 }
@@ -176,4 +178,17 @@ model EmailOtpChallenge {
 
   @@index([email], map: "idx_email_otp_challenges_email")
   @@map("email_otp_challenges")
+}
+
+model Friendship {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  friendId  String   @map("friend_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  user      User     @relation("UserFriendships", fields: [userId], references: [id], onDelete: Cascade)
+  friend    User     @relation("FriendOfUser", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, friendId])
+  @@index([userId], map: "idx_friendships_user_id")
+  @@map("friendships")
 }

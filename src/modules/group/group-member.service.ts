@@ -1,6 +1,9 @@
+import crypto from "crypto";
+import bcrypt from "bcryptjs";
 import { prisma } from "../../prisma";
 import { PhoneUtil } from "../../utils/phone.util";
 import { EmailUtil } from "../../utils/email.util";
+import { EmailService } from "../../utils/email.service";
 import { BalanceService } from "./balance.service";
 import { AppError } from "../../errors/AppError";
 
@@ -362,6 +365,310 @@ export class GroupMemberService {
       status: inv.status,
       createdAt: inv.createdAt,
       expiresAt: inv.expiresAt,
+    }));
+  }
+
+  private static async ensureGroupAndActiveMember(groupId: string, userId: string) {
+    const group = await prisma.expenseGroup.findFirst({
+      where: { id: groupId, archivedAt: null },
+    });
+    if (!group) {
+      throw new AppError(404, "Group not found");
+    }
+
+    const isMember = await prisma.groupMember.findFirst({
+      where: { groupId, userId, status: "ACTIVE" },
+    });
+    if (!isMember) {
+      throw new AppError(403, "You must be an active member of this group");
+    }
+
+    return group;
+  }
+
+  private static async upsertActiveGroupMember(groupId: string, userId: string) {
+    const existing = await prisma.groupMember.findFirst({
+      where: { groupId, userId },
+    });
+
+    if (existing) {
+      if (existing.status === "ACTIVE") {
+        throw new AppError(409, "User is already an active member of this group");
+      }
+      return prisma.groupMember.update({
+        where: { id: existing.id },
+        data: { status: "ACTIVE", role: "MEMBER" },
+        include: { user: true },
+      });
+    }
+
+    return prisma.groupMember.create({
+      data: {
+        groupId,
+        userId,
+        role: "MEMBER",
+        status: "ACTIVE",
+      },
+      include: { user: true },
+    });
+  }
+
+  public static async requestMemberEmailOtp(
+    groupId: string,
+    emailInput: string,
+    inviterUserId: string,
+    clientIp?: string
+  ) {
+    await this.ensureGroupAndActiveMember(groupId, inviterUserId);
+
+    const email = EmailUtil.normalizeEmail(emailInput);
+    if (!email || !EmailUtil.isValidEmail(email)) {
+      throw new AppError(400, "Invalid email address");
+    }
+
+    const alreadyActive = await prisma.groupMember.findFirst({
+      where: {
+        groupId,
+        status: "ACTIVE",
+        user: { email },
+      },
+    });
+    if (alreadyActive) {
+      throw new AppError(409, "User is already an active member of this group");
+    }
+
+    // Check if this email belongs to an existing verified friend
+    const existingUser = await prisma.user.findUnique({ where: { email } });
+    if (existingUser) {
+      const friendship = await prisma.friendship.findUnique({
+        where: {
+          userId_friendId: {
+            userId: inviterUserId,
+            friendId: existingUser.id,
+          },
+        },
+      });
+
+      if (friendship) {
+        return {
+          requiresOtp: false,
+          alreadyFriend: true,
+          friend: {
+            id: existingUser.id,
+            name: existingUser.name,
+            email: existingUser.email,
+            phoneNumber: existingUser.phoneNumber,
+            profileImageUrl: existingUser.profileImageUrl,
+          },
+          message: "User is already in your friend list. You can add them directly without OTP.",
+        };
+      }
+    }
+
+    const expirySeconds = parseInt(process.env.EMAIL_OTP_EXPIRY_SECONDS || "300", 10);
+    const resendCooldownSeconds = parseInt(process.env.EMAIL_OTP_RESEND_SECONDS || "60", 10);
+    const now = new Date();
+
+    const existingChallenge = await prisma.emailOtpChallenge.findFirst({
+      where: {
+        email,
+        expiresAt: { gt: now },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (existingChallenge) {
+      const timeSinceLastSent = (now.getTime() - existingChallenge.lastSentAt.getTime()) / 1000;
+      if (timeSinceLastSent < resendCooldownSeconds) {
+        throw new AppError(
+          429,
+          `Please wait ${Math.ceil(resendCooldownSeconds - timeSinceLastSent)} seconds before requesting another code`
+        );
+      }
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = await bcrypt.hash(otp, 10);
+    const expiresAt = new Date(now.getTime() + expirySeconds * 1000);
+
+    await prisma.emailOtpChallenge.deleteMany({ where: { email } });
+
+    await prisma.emailOtpChallenge.create({
+      data: {
+        email,
+        otpHash,
+        attempts: 0,
+        expiresAt,
+        lastSentAt: now,
+        ipAddress: clientIp || null,
+      },
+    });
+
+    await EmailService.sendOtpEmail({
+      to: email,
+      otp,
+      expiresInMinutes: Math.round(expirySeconds / 60),
+    });
+
+    return {
+      requiresOtp: true,
+      alreadyFriend: false,
+      message: "Verification code sent to email",
+      expiresInSeconds: expirySeconds,
+      resendAfterSeconds: resendCooldownSeconds,
+    };
+  }
+
+  public static async verifyAndAddMemberByEmail(
+    groupId: string,
+    emailInput: string,
+    otp: string,
+    inviterUserId: string,
+    name?: string
+  ) {
+    await this.ensureGroupAndActiveMember(groupId, inviterUserId);
+
+    const email = EmailUtil.normalizeEmail(emailInput);
+    if (!email || !EmailUtil.isValidEmail(email)) {
+      throw new AppError(400, "Invalid email address");
+    }
+    if (!otp || !otp.trim()) {
+      throw new AppError(400, "OTP is required");
+    }
+
+    const now = new Date();
+    const maxAttempts = parseInt(process.env.EMAIL_OTP_MAX_ATTEMPTS || "5", 10);
+
+    const challenge = await prisma.emailOtpChallenge.findFirst({
+      where: {
+        email,
+        expiresAt: { gt: now },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (!challenge || challenge.attempts >= maxAttempts) {
+      throw new AppError(401, "Invalid or expired OTP");
+    }
+
+    const isMatch = await bcrypt.compare(otp.trim(), challenge.otpHash);
+    if (!isMatch) {
+      await prisma.emailOtpChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: challenge.attempts + 1 },
+      });
+      throw new AppError(401, "Invalid or expired OTP");
+    }
+
+    await prisma.emailOtpChallenge.deleteMany({ where: { email } });
+
+    let memberUser = await prisma.user.findUnique({ where: { email } });
+    if (!memberUser) {
+      memberUser = await prisma.user.create({
+        data: {
+          email,
+          emailVerified: true,
+          name: name?.trim() || null,
+        },
+      });
+    } else if (!memberUser.emailVerified) {
+      memberUser = await prisma.user.update({
+        where: { id: memberUser.id },
+        data: { emailVerified: true },
+      });
+    }
+
+    const membership = await this.upsertActiveGroupMember(groupId, memberUser.id);
+
+    if (inviterUserId !== memberUser.id) {
+      await prisma.friendship.upsert({
+        where: {
+          userId_friendId: {
+            userId: inviterUserId,
+            friendId: memberUser.id,
+          },
+        },
+        update: {},
+        create: {
+          userId: inviterUserId,
+          friendId: memberUser.id,
+        },
+      });
+    }
+
+    return {
+      member: {
+        userId: membership.user.id,
+        name: membership.user.name,
+        email: membership.user.email,
+        phoneNumber: membership.user.phoneNumber,
+        profileImageUrl: membership.user.profileImageUrl,
+        role: membership.role,
+        joinedAt: membership.joinedAt,
+      },
+      addedToFriendList: inviterUserId !== memberUser.id,
+    };
+  }
+
+  public static async addFriendToGroup(
+    groupId: string,
+    friendUserId: string,
+    callerUserId: string
+  ) {
+    await this.ensureGroupAndActiveMember(groupId, callerUserId);
+
+    const friendship = await prisma.friendship.findUnique({
+      where: {
+        userId_friendId: {
+          userId: callerUserId,
+          friendId: friendUserId,
+        },
+      },
+      include: { friend: true },
+    });
+
+    if (!friendship) {
+      throw new AppError(
+        403,
+        "User is not in your friend list. Please verify via email OTP first."
+      );
+    }
+
+    const membership = await this.upsertActiveGroupMember(groupId, friendUserId);
+
+    return {
+      member: {
+        userId: membership.user.id,
+        name: membership.user.name,
+        email: membership.user.email,
+        phoneNumber: membership.user.phoneNumber,
+        profileImageUrl: membership.user.profileImageUrl,
+        role: membership.role,
+        joinedAt: membership.joinedAt,
+      },
+    };
+  }
+
+  public static async getFriends(userId: string) {
+    const friendships = await prisma.friendship.findMany({
+      where: { userId },
+      include: {
+        friend: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phoneNumber: true,
+            profileImageUrl: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    return friendships.map((f) => ({
+      ...f.friend,
+      addedAt: f.createdAt,
     }));
   }
 }
