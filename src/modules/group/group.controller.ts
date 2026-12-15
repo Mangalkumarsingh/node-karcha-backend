@@ -210,6 +210,19 @@ groupRouter.get("/:groupId/expenses", async (req: Request, res: Response, next: 
   }
 });
 
+groupRouter.get("/:groupId/expenses/activity", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const groupId = req.params.groupId as string;
+    const daysParam = req.query.days !== undefined
+      ? z.coerce.number().int().min(1, "days must be at least 1").parse(req.query.days)
+      : 7;
+    const result = await SharedExpenseService.getGroupExpenseActivity(groupId, daysParam, req.user!.id);
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
 groupRouter.get("/:groupId/expenses/:expenseId", async (req: Request, res: Response, next: NextFunction) => {
   try {
     const groupId = req.params.groupId as string;

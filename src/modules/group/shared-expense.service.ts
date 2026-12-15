@@ -344,6 +344,72 @@ export class SharedExpenseService {
     }
   }
 
+  /**
+   * Returns active (non-deleted) group expense activity within the last `days` days,
+   * showing who added each expense, how much was added, and when.
+   */
+  public static async getGroupExpenseActivity(
+    groupId: string,
+    days: number = 7,
+    callerUserId: string
+  ) {
+    await this.verifyActiveMember(groupId, callerUserId);
+
+    const toDate = new Date();
+    const fromDate = new Date(toDate.getTime() - days * 24 * 60 * 60 * 1000);
+
+    const expenses = await prisma.expense.findMany({
+      where: {
+        groupId,
+        deletedAt: null,
+        createdAt: { gte: fromDate },
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phoneNumber: true,
+            profileImageUrl: true,
+          },
+        },
+        paidBy: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phoneNumber: true,
+            profileImageUrl: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    const activities = expenses.map((e) => ({
+      expenseId: e.id,
+      title: e.title,
+      amount: Number(e.amount),
+      currency: e.currency,
+      addedBy: e.user,
+      paidBy: e.paidBy,
+      addedAt: e.createdAt,
+    }));
+
+    const totalAmount = activities.reduce((sum, item) => sum + item.amount, 0);
+
+    return {
+      groupId,
+      days,
+      fromDate,
+      toDate,
+      totalCount: activities.length,
+      totalAmount,
+      activities,
+    };
+  }
+
   private static async verifyEditPermission(groupId: string, expense: { userId: string }, callerUserId: string) {
     if (expense.userId === callerUserId) {
       return;
