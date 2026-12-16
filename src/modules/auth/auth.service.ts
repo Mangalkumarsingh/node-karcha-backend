@@ -25,14 +25,25 @@ export class AuthService {
     const resendCooldownSeconds = parseInt(process.env.EMAIL_OTP_RESEND_SECONDS || "60", 10);
     const now = new Date();
 
-    // Check existing pending challenge for this email
-    const existingChallenge = await prisma.emailOtpChallenge.findFirst({
-      where: {
-        email,
-        expiresAt: { gt: now },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    // Check existing pending challenge and IP rate limiting in parallel
+    const [existingChallenge, recentIpAttempts] = await Promise.all([
+      prisma.emailOtpChallenge.findFirst({
+        where: {
+          email,
+          expiresAt: { gt: now },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { lastSentAt: true },
+      }),
+      clientIp
+        ? prisma.emailOtpChallenge.count({
+            where: {
+              ipAddress: clientIp,
+              createdAt: { gt: new Date(now.getTime() - 5 * 60 * 1000) },
+            },
+          })
+        : Promise.resolve(0),
+    ]);
 
     if (existingChallenge) {
       const timeSinceLastSent = (now.getTime() - existingChallenge.lastSentAt.getTime()) / 1000;
@@ -41,17 +52,8 @@ export class AuthService {
       }
     }
 
-    // IP rate limiting: check attempts in last 5 minutes from this IP
-    if (clientIp) {
-      const recentIpAttempts = await prisma.emailOtpChallenge.count({
-        where: {
-          ipAddress: clientIp,
-          createdAt: { gt: new Date(now.getTime() - 5 * 60 * 1000) },
-        },
-      });
-      if (recentIpAttempts >= 10) {
-        throw new AppError(429, "Too many requests from this IP address. Please try again later.");
-      }
+    if (recentIpAttempts >= 10) {
+      throw new AppError(429, "Too many requests from this IP address. Please try again later.");
     }
 
     // Generate cryptographically secure 6-digit OTP
@@ -60,25 +62,25 @@ export class AuthService {
     const otpHash = await bcrypt.hash(otp, 10);
     const expiresAt = new Date(now.getTime() + expirySeconds * 1000);
 
-    // Invalidate old pending challenges for this email so previous OTP cannot be used
+    // Invalidate old pending challenges, then create new challenge & check existing user in parallel
     await prisma.emailOtpChallenge.deleteMany({
       where: { email },
     });
 
-    // Save challenge
-    await prisma.emailOtpChallenge.create({
-      data: {
-        email,
-        otpHash,
-        attempts: 0,
-        expiresAt,
-        lastSentAt: now,
-        ipAddress: clientIp || null,
-      },
-    });
+    const [, existingUser] = await Promise.all([
+      prisma.emailOtpChallenge.create({
+        data: {
+          email,
+          otpHash,
+          attempts: 0,
+          expiresAt,
+          lastSentAt: now,
+          ipAddress: clientIp || null,
+        },
+      }),
+      prisma.user.findUnique({ where: { email }, select: { id: true } }),
+    ]);
 
-    // Also update existing user record if one exists, for backward compatibility
-    const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
       await prisma.user.update({
         where: { id: existingUser.id },

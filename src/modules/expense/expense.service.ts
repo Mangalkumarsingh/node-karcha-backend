@@ -55,6 +55,10 @@ export class ExpenseService {
     userId: string,
     data: { title: string; amount: number }
   ) {
+    if (data.amount <= 0) {
+      throw new AppError(400, "Expense amount must be greater than zero");
+    }
+
     const existing = await prisma.expense.findFirst({
       where: {
         id,
@@ -62,14 +66,11 @@ export class ExpenseService {
         groupId: null,
         deletedAt: null,
       },
+      select: { id: true },
     });
 
     if (!existing) {
       throw new AppError(404, "Expense not found");
-    }
-
-    if (data.amount <= 0) {
-      throw new AppError(400, "Expense amount must be greater than zero");
     }
 
     const updated = await prisma.expense.update({
@@ -85,22 +86,18 @@ export class ExpenseService {
   }
 
   public static async deleteExpense(id: string, userId: string) {
-    const existing = await prisma.expense.findFirst({
+    const result = await prisma.expense.updateMany({
       where: {
         id,
         userId,
         groupId: null,
         deletedAt: null,
       },
-    });
-
-    if (!existing) {
-      throw new AppError(404, "Expense not found");
-    }
-
-    await prisma.expense.update({
-      where: { id },
       data: { deletedAt: new Date() },
     });
+
+    if (result.count === 0) {
+      throw new AppError(404, "Expense not found");
+    }
   }
 }

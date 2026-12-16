@@ -17,16 +17,6 @@ export class SettlementService {
     data: CreateSettlementInput,
     callerUserId: string
   ) {
-    const group = await prisma.expenseGroup.findFirst({
-      where: { id: groupId, archivedAt: null },
-    });
-
-    if (!group) {
-      throw new AppError(404, "Group not found");
-    }
-
-    await this.verifyActiveMember(groupId, callerUserId);
-
     if (data.fromUserId === data.toUserId) {
       throw new AppError(400, "Self transfers are not allowed");
     }
@@ -35,48 +25,49 @@ export class SettlementService {
       throw new AppError(400, "Settlement amount must be greater than zero");
     }
 
-    await this.verifyActiveMember(groupId, data.fromUserId);
-    await this.verifyActiveMember(groupId, data.toUserId);
+    const requiredMemberIds = Array.from(new Set([callerUserId, data.fromUserId, data.toUserId]));
+    const trimmedKey = data.idempotencyKey?.trim();
+
+    const [group, activeMembers, existingSettlement] = await Promise.all([
+      prisma.expenseGroup.findFirst({
+        where: { id: groupId, archivedAt: null },
+        select: { id: true, currency: true },
+      }),
+      prisma.groupMember.findMany({
+        where: { groupId, userId: { in: requiredMemberIds }, status: "ACTIVE" },
+        select: { userId: true, role: true },
+      }),
+      trimmedKey
+        ? prisma.settlement.findFirst({
+            where: { groupId, idempotencyKey: trimmedKey },
+            include: { fromUser: true, toUser: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (!group) {
+      throw new AppError(404, "Group not found");
+    }
+
+    const memberRoleMap = new Map(activeMembers.map((m) => [m.userId, m.role]));
+
+    if (!memberRoleMap.has(callerUserId)) {
+      throw new AppError(403, `User ${callerUserId} is not an active member of this group`);
+    }
+    if (!memberRoleMap.has(data.fromUserId)) {
+      throw new AppError(403, `User ${data.fromUserId} is not an active member of this group`);
+    }
+    if (!memberRoleMap.has(data.toUserId)) {
+      throw new AppError(403, `User ${data.toUserId} is not an active member of this group`);
+    }
 
     const isPayer = callerUserId === data.fromUserId;
-    if (!isPayer) {
-      const callerMember = await prisma.groupMember.findFirst({
-        where: { groupId, userId: callerUserId, status: "ACTIVE" },
-      });
-      if (!callerMember || callerMember.role !== "ADMIN") {
-        throw new AppError(403, "Only the payer or a group admin can record this settlement");
-      }
+    if (!isPayer && memberRoleMap.get(callerUserId) !== "ADMIN") {
+      throw new AppError(403, "Only the payer or a group admin can record this settlement");
     }
 
-    if (data.idempotencyKey && data.idempotencyKey.trim()) {
-      const existing = await prisma.settlement.findFirst({
-        where: {
-          groupId,
-          idempotencyKey: data.idempotencyKey.trim(),
-        },
-        include: {
-          fromUser: true,
-          toUser: true,
-        },
-      });
-
-      if (existing) {
-        return this.toSettlementResponse(existing);
-      }
-    }
-
-    const fromUser = await prisma.user.findUnique({
-      where: { id: data.fromUserId },
-    });
-    if (!fromUser) {
-      throw new AppError(404, "Payer user not found");
-    }
-
-    const toUser = await prisma.user.findUnique({
-      where: { id: data.toUserId },
-    });
-    if (!toUser) {
-      throw new AppError(404, "Recipient user not found");
+    if (existingSettlement) {
+      return this.toSettlementResponse(existingSettlement);
     }
 
     const paymentMethod = data.paymentMethod || "CASH";
@@ -91,7 +82,7 @@ export class SettlementService {
         paymentMethod,
         status: "PENDING",
         note: data.note ? data.note.trim() : null,
-        idempotencyKey: data.idempotencyKey ? data.idempotencyKey.trim() : null,
+        idempotencyKey: trimmedKey || null,
       },
       include: {
         fromUser: true,
@@ -108,22 +99,22 @@ export class SettlementService {
     size: number = 20,
     callerUserId: string
   ) {
-    await this.verifyActiveMember(groupId, callerUserId);
-
-    const totalElements = await prisma.settlement.count({
-      where: { groupId },
-    });
-
-    const settlements = await prisma.settlement.findMany({
-      where: { groupId },
-      include: {
-        fromUser: true,
-        toUser: true,
-      },
-      orderBy: { createdAt: "desc" },
-      skip: page * size,
-      take: size,
-    });
+    const [, totalElements, settlements] = await Promise.all([
+      this.verifyActiveMember(groupId, callerUserId),
+      prisma.settlement.count({
+        where: { groupId },
+      }),
+      prisma.settlement.findMany({
+        where: { groupId },
+        include: {
+          fromUser: true,
+          toUser: true,
+        },
+        orderBy: { createdAt: "desc" },
+        skip: page * size,
+        take: size,
+      }),
+    ]);
 
     const totalPages = Math.ceil(totalElements / size);
 
@@ -156,15 +147,16 @@ export class SettlementService {
     settlementId: string,
     callerUserId: string
   ) {
-    await this.verifyActiveMember(groupId, callerUserId);
-
-    const settlement = await prisma.settlement.findFirst({
-      where: { id: settlementId, groupId },
-      include: {
-        fromUser: true,
-        toUser: true,
-      },
-    });
+    const [, settlement] = await Promise.all([
+      this.verifyActiveMember(groupId, callerUserId),
+      prisma.settlement.findFirst({
+        where: { id: settlementId, groupId },
+        include: {
+          fromUser: true,
+          toUser: true,
+        },
+      }),
+    ]);
 
     if (!settlement) {
       throw new AppError(404, "Settlement not found in this group");
@@ -198,15 +190,16 @@ export class SettlementService {
     settlementId: string,
     callerUserId: string
   ) {
-    await this.verifyActiveMember(groupId, callerUserId);
-
-    const settlement = await prisma.settlement.findFirst({
-      where: { id: settlementId, groupId },
-      include: {
-        fromUser: true,
-        toUser: true,
-      },
-    });
+    const [, settlement] = await Promise.all([
+      this.verifyActiveMember(groupId, callerUserId),
+      prisma.settlement.findFirst({
+        where: { id: settlementId, groupId },
+        include: {
+          fromUser: true,
+          toUser: true,
+        },
+      }),
+    ]);
 
     if (!settlement) {
       throw new AppError(404, "Settlement not found in this group");

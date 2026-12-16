@@ -71,6 +71,8 @@ model GroupMember {
   @@unique([groupId, userId], name: "uq_group_member", map: "uq_group_member")
   @@index([userId], map: "idx_group_members_user")
   @@index([groupId], map: "idx_group_members_group")
+  @@index([userId, status], map: "idx_group_members_user_status")
+  @@index([groupId, status], map: "idx_group_members_group_status")
   @@map("group_members")
 }
 
@@ -113,6 +115,8 @@ model Expense {
   user        User           @relation("ExpenseUser", fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_expense_user")
 
   @@index([groupId], map: "idx_expenses_group")
+  @@index([groupId, deletedAt], map: "idx_expenses_group_deleted")
+  @@index([userId, groupId, deletedAt], map: "idx_expenses_user_group_deleted")
   @@map("expenses")
 }
 
@@ -148,6 +152,7 @@ model Settlement {
   toUser         User         @relation("SettlementToUser", fields: [toUserId], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_settlement_to_user")
 
   @@index([groupId], map: "idx_settlements_group")
+  @@index([groupId, status], map: "idx_settlements_group_status")
   @@map("settlements")
 }
 

@@ -146,33 +146,33 @@ export class GroupMemberService {
   }
 
   public static async getGroupMembers(groupId: string, callerUserId: string) {
-    const isMember = await prisma.groupMember.findFirst({
-      where: { groupId, userId: callerUserId, status: "ACTIVE" },
+    const members = await prisma.groupMember.findMany({
+      where: { groupId, status: "ACTIVE" },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phoneNumber: true,
+            profileImageUrl: true,
+          },
+        },
+      },
     });
 
-    if (!isMember) {
+    if (!members.some((m) => m.userId === callerUserId)) {
       throw new AppError(403, "You do not have access to this group");
     }
 
-    const members = await prisma.groupMember.findMany({
-      where: { groupId, status: "ACTIVE" },
-      include: { user: true },
-    });
-
-    return members.map((m: any) => ({
+    return members.map((m) => ({
       id: m.id,
       groupId: m.groupId,
       userId: m.userId,
       role: m.role,
       status: m.status,
       joinedAt: m.joinedAt,
-      user: {
-        id: m.user.id,
-        name: m.user.name,
-        email: m.user.email,
-        phoneNumber: m.user.phoneNumber,
-        profileImageUrl: m.user.profileImageUrl,
-      },
+      user: m.user,
     }));
   }
 
@@ -183,24 +183,28 @@ export class GroupMemberService {
   ) {
     const isSelf = callerUserId === memberUserId;
 
-    if (!isSelf) {
-      const callerMember = await prisma.groupMember.findFirst({
-        where: { groupId, userId: callerUserId, status: "ACTIVE" },
-      });
-      if (!callerMember || callerMember.role !== "ADMIN") {
-        throw new AppError(403, "Only group admins can remove other members");
-      }
-    }
+    const [callerMember, targetMember, netBalance] = await Promise.all([
+      isSelf
+        ? Promise.resolve(null)
+        : prisma.groupMember.findFirst({
+            where: { groupId, userId: callerUserId, status: "ACTIVE" },
+            select: { role: true },
+          }),
+      prisma.groupMember.findFirst({
+        where: { groupId, userId: memberUserId, status: "ACTIVE" },
+        select: { id: true },
+      }),
+      BalanceService.calculateUserNetBalance(groupId, memberUserId),
+    ]);
 
-    const targetMember = await prisma.groupMember.findFirst({
-      where: { groupId, userId: memberUserId, status: "ACTIVE" },
-    });
+    if (!isSelf && (!callerMember || callerMember.role !== "ADMIN")) {
+      throw new AppError(403, "Only group admins can remove other members");
+    }
 
     if (!targetMember) {
       throw new AppError(404, "Member not found in this group");
     }
 
-    const netBalance = await BalanceService.calculateUserNetBalance(groupId, memberUserId);
     if (Math.abs(netBalance) > 0.01) {
       throw new AppError(
         400,

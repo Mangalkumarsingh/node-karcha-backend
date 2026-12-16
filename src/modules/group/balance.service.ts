@@ -9,21 +9,24 @@ interface ParticipantBalance {
 
 export class BalanceService {
   public static async calculateGroupBalances(groupId: string, callerUserId: string) {
-    const group = await prisma.expenseGroup.findFirst({
-      where: { id: groupId, archivedAt: null },
-    });
+    const [group, isMember] = await Promise.all([
+      prisma.expenseGroup.findFirst({
+        where: { id: groupId, archivedAt: null },
+        select: { id: true, currency: true },
+      }),
+      prisma.groupMember.findFirst({
+        where: {
+          groupId,
+          userId: callerUserId,
+          status: "ACTIVE",
+        },
+        select: { id: true },
+      }),
+    ]);
 
     if (!group) {
       throw new AppError(404, "Group not found");
     }
-
-    const isMember = await prisma.groupMember.findFirst({
-      where: {
-        groupId,
-        userId: callerUserId,
-        status: "ACTIVE",
-      },
-    });
 
     if (!isMember) {
       throw new AppError(403, "You are not an active member of this group");
@@ -33,51 +36,47 @@ export class BalanceService {
   }
 
   public static async calculateUserNetBalance(groupId: string, userId: string): Promise<number> {
-    // 1. Total paid by user in group (active expenses)
-    const paidExpenses = await prisma.expense.findMany({
-      where: {
-        groupId,
-        paidById: userId,
-        deletedAt: null,
-      },
-      select: { amount: true },
-    });
-    const totalPaid = paidExpenses.reduce((sum: number, e: { amount: any }) => sum + Number(e.amount), 0);
-
-    // 2. Total share owed by user in group (active expenses)
-    const splits = await prisma.expenseSplit.findMany({
-      where: {
-        userId,
-        expense: {
+    const [paidAgg, splitAgg, sentAgg, receivedAgg] = await Promise.all([
+      prisma.expense.aggregate({
+        where: {
           groupId,
+          paidById: userId,
           deletedAt: null,
         },
-      },
-      select: { shareAmount: true },
-    });
-    const totalShare = splits.reduce((sum: number, s: { shareAmount: any }) => sum + Number(s.shareAmount), 0);
+        _sum: { amount: true },
+      }),
+      prisma.expenseSplit.aggregate({
+        where: {
+          userId,
+          expense: {
+            groupId,
+            deletedAt: null,
+          },
+        },
+        _sum: { shareAmount: true },
+      }),
+      prisma.settlement.aggregate({
+        where: {
+          groupId,
+          fromUserId: userId,
+          status: "CONFIRMED",
+        },
+        _sum: { amount: true },
+      }),
+      prisma.settlement.aggregate({
+        where: {
+          groupId,
+          toUserId: userId,
+          status: "CONFIRMED",
+        },
+        _sum: { amount: true },
+      }),
+    ]);
 
-    // 3. Confirmed settlements sent
-    const settlementsSent = await prisma.settlement.findMany({
-      where: {
-        groupId,
-        fromUserId: userId,
-        status: "CONFIRMED",
-      },
-      select: { amount: true },
-    });
-    const totalSent = settlementsSent.reduce((sum: number, s: { amount: any }) => sum + Number(s.amount), 0);
-
-    // 4. Confirmed settlements received
-    const settlementsReceived = await prisma.settlement.findMany({
-      where: {
-        groupId,
-        toUserId: userId,
-        status: "CONFIRMED",
-      },
-      select: { amount: true },
-    });
-    const totalReceived = settlementsReceived.reduce((sum: number, s: { amount: any }) => sum + Number(s.amount), 0);
+    const totalPaid = Number(paidAgg._sum.amount ?? 0);
+    const totalShare = Number(splitAgg._sum.shareAmount ?? 0);
+    const totalSent = Number(sentAgg._sum.amount ?? 0);
+    const totalReceived = Number(receivedAgg._sum.amount ?? 0);
 
     const net = totalPaid - totalShare + totalSent - totalReceived;
     return Number(net.toFixed(2));
@@ -86,39 +85,58 @@ export class BalanceService {
   private static async computeGroupBalances(group: { id: string; currency: string }) {
     const groupId = group.id;
 
-    const activeMembers = await prisma.groupMember.findMany({
-      where: {
-        groupId,
-        status: "ACTIVE",
-      },
-      include: {
-        user: true,
-      },
-    });
-
-    const expenses = await prisma.expense.findMany({
-      where: {
-        groupId,
-        deletedAt: null,
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    const splits = await prisma.expenseSplit.findMany({
-      where: {
-        expense: {
+    const [activeMembers, expenses, splits, confirmedSettlements] = await Promise.all([
+      prisma.groupMember.findMany({
+        where: {
+          groupId,
+          status: "ACTIVE",
+        },
+        select: {
+          userId: true,
+          user: {
+            select: {
+              name: true,
+              phoneNumber: true,
+              email: true,
+            },
+          },
+        },
+      }),
+      prisma.expense.findMany({
+        where: {
           groupId,
           deletedAt: null,
         },
-      },
-    });
-
-    const confirmedSettlements = await prisma.settlement.findMany({
-      where: {
-        groupId,
-        status: "CONFIRMED",
-      },
-    });
+        select: {
+          amount: true,
+          paidById: true,
+          userId: true,
+        },
+      }),
+      prisma.expenseSplit.findMany({
+        where: {
+          expense: {
+            groupId,
+            deletedAt: null,
+          },
+        },
+        select: {
+          userId: true,
+          shareAmount: true,
+        },
+      }),
+      prisma.settlement.findMany({
+        where: {
+          groupId,
+          status: "CONFIRMED",
+        },
+        select: {
+          fromUserId: true,
+          toUserId: true,
+          amount: true,
+        },
+      }),
+    ]);
 
     let totalExpenses = 0;
     const totalPaidMap = new Map<string, number>();

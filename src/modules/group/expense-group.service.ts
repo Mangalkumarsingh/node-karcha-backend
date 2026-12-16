@@ -1,3 +1,4 @@
+import { Prisma } from "../../generated/client";
 import { prisma } from "../../prisma";
 import { BalanceService } from "./balance.service";
 import { AppError } from "../../errors/AppError";
@@ -9,6 +10,7 @@ export class ExpenseGroupService {
   ) {
     const creator = await prisma.user.findUnique({
       where: { id: creatorUserId },
+      select: { id: true },
     });
 
     if (!creator) {
@@ -23,15 +25,13 @@ export class ExpenseGroupService {
         description: data.description ? data.description.trim() : null,
         currency,
         createdById: creatorUserId,
-      },
-    });
-
-    await prisma.groupMember.create({
-      data: {
-        groupId: group.id,
-        userId: creatorUserId,
-        role: "ADMIN",
-        status: "ACTIVE",
+        members: {
+          create: {
+            userId: creatorUserId,
+            role: "ADMIN",
+            status: "ACTIVE",
+          },
+        },
       },
     });
 
@@ -56,85 +56,143 @@ export class ExpenseGroupService {
           archivedAt: null,
         },
       },
-      include: {
-        group: true,
+      select: {
+        group: {
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            currency: true,
+            createdAt: true,
+          },
+        },
       },
     });
 
-    const groups = memberships.map((m: any) => m.group);
-    const result = [];
+    if (memberships.length === 0) {
+      return [];
+    }
 
-    for (const group of groups) {
-      const memberCount = await prisma.groupMember.count({
-        where: { groupId: group.id, status: "ACTIVE" },
-      });
+    const groups = memberships.map((m) => m.group);
+    const groupIds = groups.map((g) => g.id);
 
-      const expenses = await prisma.expense.findMany({
-        where: { groupId: group.id, deletedAt: null },
-        select: { amount: true },
-      });
-      const totalExpenses = expenses.reduce((sum: number, e: { amount: any }) => sum + Number(e.amount), 0);
+    const [
+      memberCounts,
+      expenseTotals,
+      paidByUserTotals,
+      userSplitTotals,
+      sentSettlementTotals,
+      receivedSettlementTotals,
+    ] = await Promise.all([
+      prisma.groupMember.groupBy({
+        by: ["groupId"],
+        where: { groupId: { in: groupIds }, status: "ACTIVE" },
+        _count: { _all: true },
+      }),
+      prisma.expense.groupBy({
+        by: ["groupId"],
+        where: { groupId: { in: groupIds }, deletedAt: null },
+        _sum: { amount: true },
+      }),
+      prisma.expense.groupBy({
+        by: ["groupId"],
+        where: { groupId: { in: groupIds }, paidById: userId, deletedAt: null },
+        _sum: { amount: true },
+      }),
+      prisma.$queryRaw<{ group_id: string; total_share: any }[]>`
+        SELECT e.group_id::text AS group_id, COALESCE(SUM(es.share_amount), 0) AS total_share
+        FROM expense_splits es
+        INNER JOIN expenses e ON e.id = es.expense_id
+        WHERE es.user_id = ${userId}::uuid
+          AND e.group_id IN (${Prisma.join(groupIds.map((id) => Prisma.sql`${id}::uuid`))})
+          AND e.deleted_at IS NULL
+        GROUP BY e.group_id
+      `,
+      prisma.settlement.groupBy({
+        by: ["groupId"],
+        where: { groupId: { in: groupIds }, fromUserId: userId, status: "CONFIRMED" },
+        _sum: { amount: true },
+      }),
+      prisma.settlement.groupBy({
+        by: ["groupId"],
+        where: { groupId: { in: groupIds }, toUserId: userId, status: "CONFIRMED" },
+        _sum: { amount: true },
+      }),
+    ]);
 
-      const myNetBalance = await BalanceService.calculateUserNetBalance(group.id, userId);
+    const memberCountMap = new Map(memberCounts.map((r) => [r.groupId, r._count._all]));
+    const totalExpenseMap = new Map(expenseTotals.map((r) => [r.groupId!, Number(r._sum.amount ?? 0)]));
+    const paidMap = new Map(paidByUserTotals.map((r) => [r.groupId!, Number(r._sum.amount ?? 0)]));
+    const shareMap = new Map(userSplitTotals.map((r) => [r.group_id, Number(r.total_share ?? 0)]));
+    const sentMap = new Map(sentSettlementTotals.map((r) => [r.groupId, Number(r._sum.amount ?? 0)]));
+    const receivedMap = new Map(receivedSettlementTotals.map((r) => [r.groupId, Number(r._sum.amount ?? 0)]));
 
-      result.push({
+    return groups.map((group) => {
+      const totalExpenses = totalExpenseMap.get(group.id) ?? 0;
+      const totalPaid = paidMap.get(group.id) ?? 0;
+      const totalShare = shareMap.get(group.id) ?? 0;
+      const totalSent = sentMap.get(group.id) ?? 0;
+      const totalReceived = receivedMap.get(group.id) ?? 0;
+      const myNetBalance = Number((totalPaid - totalShare + totalSent - totalReceived).toFixed(2));
+
+      return {
         id: group.id,
         name: group.name,
         description: group.description,
         currency: group.currency,
-        memberCount,
+        memberCount: memberCountMap.get(group.id) ?? 0,
         totalExpenses: Number(totalExpenses.toFixed(2)),
         myNetBalance,
         createdAt: group.createdAt,
-      });
-    }
-
-    return result;
+      };
+    });
   }
 
   public static async getGroupDetails(groupId: string, userId: string) {
-    const group = await prisma.expenseGroup.findFirst({
-      where: { id: groupId, archivedAt: null },
-    });
+    const [group, members, expenseAgg, myNetBalance] = await Promise.all([
+      prisma.expenseGroup.findFirst({
+        where: { id: groupId, archivedAt: null },
+      }),
+      prisma.groupMember.findMany({
+        where: { groupId, status: "ACTIVE" },
+        include: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phoneNumber: true,
+              profileImageUrl: true,
+            },
+          },
+        },
+      }),
+      prisma.expense.aggregate({
+        where: { groupId, deletedAt: null },
+        _sum: { amount: true },
+      }),
+      BalanceService.calculateUserNetBalance(groupId, userId),
+    ]);
 
     if (!group) {
       throw new AppError(404, "Group not found");
     }
 
-    const isMember = await prisma.groupMember.findFirst({
-      where: { groupId, userId, status: "ACTIVE" },
-    });
-
+    const isMember = members.some((m) => m.userId === userId);
     if (!isMember) {
       throw new AppError(403, "You do not have access to this group");
     }
 
-    const members = await prisma.groupMember.findMany({
-      where: { groupId, status: "ACTIVE" },
-      include: { user: true },
-    });
+    const totalExpenses = Number(expenseAgg._sum.amount ?? 0);
 
-    const expenses = await prisma.expense.findMany({
-      where: { groupId, deletedAt: null },
-      select: { amount: true },
-    });
-    const totalExpenses = expenses.reduce((sum: number, e: { amount: any }) => sum + Number(e.amount), 0);
-    const myNetBalance = await BalanceService.calculateUserNetBalance(group.id, userId);
-
-    const memberDtos = members.map((m: any) => ({
+    const memberDtos = members.map((m) => ({
       id: m.id,
       groupId: m.groupId,
       userId: m.userId,
       role: m.role,
       status: m.status,
       joinedAt: m.joinedAt,
-      user: {
-        id: m.user.id,
-        name: m.user.name,
-        email: m.user.email,
-        phoneNumber: m.user.phoneNumber,
-        profileImageUrl: m.user.profileImageUrl,
-      },
+      user: m.user,
     }));
 
     return {
@@ -156,17 +214,19 @@ export class ExpenseGroupService {
     callerUserId: string,
     data: { name?: string; description?: string; currency?: string }
   ) {
-    const group = await prisma.expenseGroup.findFirst({
-      where: { id: groupId, archivedAt: null },
-    });
+    const [group, callerMember] = await Promise.all([
+      prisma.expenseGroup.findFirst({
+        where: { id: groupId, archivedAt: null },
+      }),
+      prisma.groupMember.findFirst({
+        where: { groupId, userId: callerUserId, status: "ACTIVE" },
+        select: { role: true },
+      }),
+    ]);
 
     if (!group) {
       throw new AppError(404, "Group not found");
     }
-
-    const callerMember = await prisma.groupMember.findFirst({
-      where: { groupId, userId: callerUserId, status: "ACTIVE" },
-    });
 
     if (!callerMember || callerMember.role !== "ADMIN") {
       throw new AppError(403, "Only group admins can update group details");
@@ -174,26 +234,27 @@ export class ExpenseGroupService {
 
     const currency = data.currency && data.currency.trim() ? data.currency.trim().toUpperCase() : group.currency;
 
-    const updated = await prisma.expenseGroup.update({
-      where: { id: groupId },
-      data: {
-        ...(data.name ? { name: data.name.trim() } : {}),
-        ...(data.description !== undefined ? { description: data.description ? data.description.trim() : null } : {}),
-        currency,
-        updatedAt: new Date(),
-      },
-    });
+    const [updated, memberCount, expenseAgg, myNetBalance] = await Promise.all([
+      prisma.expenseGroup.update({
+        where: { id: groupId },
+        data: {
+          ...(data.name ? { name: data.name.trim() } : {}),
+          ...(data.description !== undefined ? { description: data.description ? data.description.trim() : null } : {}),
+          currency,
+          updatedAt: new Date(),
+        },
+      }),
+      prisma.groupMember.count({
+        where: { groupId, status: "ACTIVE" },
+      }),
+      prisma.expense.aggregate({
+        where: { groupId, deletedAt: null },
+        _sum: { amount: true },
+      }),
+      BalanceService.calculateUserNetBalance(group.id, callerUserId),
+    ]);
 
-    const memberCount = await prisma.groupMember.count({
-      where: { groupId, status: "ACTIVE" },
-    });
-
-    const expenses = await prisma.expense.findMany({
-      where: { groupId, deletedAt: null },
-      select: { amount: true },
-    });
-    const totalExpenses = expenses.reduce((sum: number, e: { amount: any }) => sum + Number(e.amount), 0);
-    const myNetBalance = await BalanceService.calculateUserNetBalance(group.id, callerUserId);
+    const totalExpenses = Number(expenseAgg._sum.amount ?? 0);
 
     return {
       id: updated.id,
@@ -208,17 +269,20 @@ export class ExpenseGroupService {
   }
 
   public static async archiveGroup(groupId: string, callerUserId: string) {
-    const group = await prisma.expenseGroup.findFirst({
-      where: { id: groupId, archivedAt: null },
-    });
+    const [group, callerMember] = await Promise.all([
+      prisma.expenseGroup.findFirst({
+        where: { id: groupId, archivedAt: null },
+        select: { id: true },
+      }),
+      prisma.groupMember.findFirst({
+        where: { groupId, userId: callerUserId, status: "ACTIVE" },
+        select: { role: true },
+      }),
+    ]);
 
     if (!group) {
       throw new AppError(404, "Group not found");
     }
-
-    const callerMember = await prisma.groupMember.findFirst({
-      where: { groupId, userId: callerUserId, status: "ACTIVE" },
-    });
 
     if (!callerMember || callerMember.role !== "ADMIN") {
       throw new AppError(403, "Only group admins can archive this group");
