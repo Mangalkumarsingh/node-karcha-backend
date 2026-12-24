@@ -223,7 +223,10 @@ export class AuthService {
     try {
       const ticket = await googleClient.verifyIdToken({
         idToken: googleToken,
-        audience: process.env.GOOGLE_CLIENT_ID,
+        audience: [
+          '928393260134-efn2172cgtu1tc3i7lb58p7p44qng2j6.apps.googleusercontent.com', // Web
+          '928393260134-fr99g7rfvro2jo9fgm1ov9jjqf56mm19.apps.googleusercontent.com', // Android
+        ],
       });
       payload = ticket.getPayload();
     } catch (e) {
