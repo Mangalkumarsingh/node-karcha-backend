@@ -10,7 +10,7 @@ interface CustomSplitInput {
 
 interface CreateExpenseInput {
   title: string;
-  description?: string;
+  description?: string | null;
   amount: number;
   paidByUserId: string;
   splitType?: string;
@@ -238,14 +238,24 @@ export class SharedExpenseService {
   public static async updateExpense(
     groupId: string,
     expenseId: string,
-    data: CreateExpenseInput,
+    data: Partial<CreateExpenseInput>,
     callerUserId: string
   ) {
-    if (data.amount <= 0) {
+    if (data.amount !== undefined && data.amount <= 0) {
       throw new AppError(400, "Expense amount must be greater than zero");
     }
 
-    const participantIds = data.participantIds;
+    const existingExpense = await prisma.expense.findFirst({
+      where: { id: expenseId, groupId, deletedAt: null },
+      include: { splits: true },
+    });
+
+    if (!existingExpense) {
+      throw new AppError(404, "Expense not found in this group");
+    }
+
+    const paidByUserId = data.paidByUserId ?? existingExpense.paidById ?? callerUserId;
+    const participantIds = data.participantIds ?? existingExpense.splits.map((s) => s.userId);
     const uniqueIds = Array.from(new Set(participantIds));
     if (uniqueIds.length !== participantIds.length) {
       throw new AppError(400, "Duplicate participants are not allowed");
@@ -254,22 +264,16 @@ export class SharedExpenseService {
       throw new AppError(400, "Participants list cannot be empty");
     }
 
-    const allRequiredMemberIds = Array.from(new Set([callerUserId, data.paidByUserId, ...uniqueIds]));
+    const allRequiredMemberIds = Array.from(new Set([callerUserId, paidByUserId, ...uniqueIds]));
 
-    const [expense, activeMembers] = await Promise.all([
-      prisma.expense.findFirst({
-        where: { id: expenseId, groupId, deletedAt: null },
-        select: { id: true, userId: true },
-      }),
-      prisma.groupMember.findMany({
-        where: {
-          groupId,
-          userId: { in: allRequiredMemberIds },
-          status: "ACTIVE",
-        },
-        select: { userId: true, role: true },
-      }),
-    ]);
+    const activeMembers = await prisma.groupMember.findMany({
+      where: {
+        groupId,
+        userId: { in: allRequiredMemberIds },
+        status: "ACTIVE",
+      },
+      select: { userId: true, role: true },
+    });
 
     const memberMap = new Map(activeMembers.map((m) => [m.userId, m.role]));
     const callerRole = memberMap.get(callerUserId);
@@ -277,23 +281,19 @@ export class SharedExpenseService {
       throw new AppError(403, `User ${callerUserId} is not an active member of this group`);
     }
 
-    if (!expense) {
-      throw new AppError(404, "Expense not found in this group");
-    }
-
-    if (expense.userId !== callerUserId && callerRole !== "ADMIN") {
+    if (existingExpense.userId !== callerUserId && callerRole !== "ADMIN") {
       throw new AppError(403, "Only the expense creator or group admins can edit or delete this expense");
     }
 
-    if (!memberMap.has(data.paidByUserId)) {
+    if (!memberMap.has(paidByUserId)) {
       const payer = await prisma.user.findUnique({
-        where: { id: data.paidByUserId },
+        where: { id: paidByUserId },
         select: { id: true },
       });
       if (!payer) {
         throw new AppError(404, "Payer not found");
       }
-      throw new AppError(403, `User ${data.paidByUserId} is not an active member of this group`);
+      throw new AppError(403, `User ${paidByUserId} is not an active member of this group`);
     }
 
     for (const pid of uniqueIds) {
@@ -302,8 +302,18 @@ export class SharedExpenseService {
       }
     }
 
-    const splitType = data.splitType || "EQUAL";
-    const amountDecimal = new Decimal(data.amount.toFixed(2));
+    const title = data.title !== undefined ? data.title.trim() : existingExpense.title;
+    const description =
+      data.description !== undefined
+        ? data.description
+          ? data.description.trim()
+          : null
+        : existingExpense.description;
+    const splitType = data.splitType ?? existingExpense.splitType ?? "EQUAL";
+    const amountDecimal =
+      data.amount !== undefined
+        ? new Decimal(data.amount.toFixed(2))
+        : new Decimal(existingExpense.amount.toString());
     const splitsData = this.resolveSplits(splitType, uniqueIds, amountDecimal, data.splits);
 
     const updated = await prisma.$transaction(async (tx: any) => {
@@ -314,10 +324,10 @@ export class SharedExpenseService {
       return tx.expense.update({
         where: { id: expenseId },
         data: {
-          title: data.title.trim(),
-          description: data.description ? data.description.trim() : null,
+          title,
+          description,
           amount: amountDecimal,
-          paidById: data.paidByUserId,
+          paidById: paidByUserId,
           splitType,
           updatedAt: new Date(),
           splits: {

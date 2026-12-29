@@ -41,7 +41,7 @@ const splitItemSchema = z.object({
 
 const createSharedExpenseSchema = z.object({
   title: z.string().min(1, "Title is required"),
-  description: z.string().optional(),
+  description: z.string().nullable().optional(),
   amount: z.number().positive("Amount must be greater than zero"),
   currency: z.string().optional(),
   paidByUserId: z.string().uuid("Invalid paidByUserId"),
@@ -49,6 +49,8 @@ const createSharedExpenseSchema = z.object({
   participantIds: z.array(z.string().uuid("Invalid participant ID")).min(1, "Participants required"),
   splits: z.array(splitItemSchema).optional(),
 });
+
+const updateSharedExpenseSchema = createSharedExpenseSchema.partial();
 
 const createSettlementSchema = z.object({
   toUserId: z.string().uuid("Invalid toUserId"),
@@ -247,7 +249,7 @@ groupRouter.put("/:groupId/expenses/:expenseId", async (req: Request, res: Respo
   try {
     const groupId = req.params.groupId as string;
     const expenseId = req.params.expenseId as string;
-    const data = createSharedExpenseSchema.parse(req.body);
+    const data = updateSharedExpenseSchema.parse(req.body);
     const result = await SharedExpenseService.updateExpense(groupId, expenseId, data, req.user!.id);
     res.json(result);
   } catch (error) {
