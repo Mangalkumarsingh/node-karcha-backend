@@ -1,7 +1,17 @@
-import Expo, { ExpoPushMessage } from "expo-server-sdk";
+import type { ExpoPushMessage } from "expo-server-sdk";
 import { prisma } from "../prisma";
 
-const expo = new Expo();
+let expoInstance: any = null;
+let ExpoClass: any = null;
+
+async function getExpo() {
+  if (!expoInstance) {
+    const mod = await import("expo-server-sdk");
+    ExpoClass = mod.default;
+    expoInstance = new ExpoClass();
+  }
+  return { expo: expoInstance, Expo: ExpoClass };
+}
 
 export interface SendGroupExpenseNotificationParams {
   groupId: string;
@@ -52,6 +62,8 @@ export async function sendGroupExpenseNotification({
     });
 
     if (deviceTokens.length === 0) return;
+
+    const { expo, Expo } = await getExpo();
 
     const messages: ExpoPushMessage[] = [];
     for (const dt of deviceTokens) {
