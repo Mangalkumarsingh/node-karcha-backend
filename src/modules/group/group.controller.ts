@@ -31,6 +31,14 @@ const inviteMemberSchema = z.object({
   message: "Either email or phoneNumber is required",
 });
 
+const splitItemSchema = z.object({
+  userId: z.string().uuid("Invalid split userId"),
+  amount: z.number().nonnegative("Split amount cannot be negative").optional(),
+  shareAmount: z.number().nonnegative("Split shareAmount cannot be negative").optional(),
+}).refine((s) => s.amount !== undefined || s.shareAmount !== undefined, {
+  message: "Each split must include amount or shareAmount",
+});
+
 const createSharedExpenseSchema = z.object({
   title: z.string().min(1, "Title is required"),
   description: z.string().optional(),
@@ -39,6 +47,7 @@ const createSharedExpenseSchema = z.object({
   paidByUserId: z.string().uuid("Invalid paidByUserId"),
   splitType: z.string().optional(),
   participantIds: z.array(z.string().uuid("Invalid participant ID")).min(1, "Participants required"),
+  splits: z.array(splitItemSchema).optional(),
 });
 
 const createSettlementSchema = z.object({

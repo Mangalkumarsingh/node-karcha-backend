@@ -2,6 +2,12 @@ import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../prisma";
 import { AppError } from "../../errors/AppError";
 
+interface CustomSplitInput {
+  userId: string;
+  amount?: number;
+  shareAmount?: number;
+}
+
 interface CreateExpenseInput {
   title: string;
   description?: string;
@@ -9,6 +15,7 @@ interface CreateExpenseInput {
   paidByUserId: string;
   splitType?: string;
   participantIds: string[];
+  splits?: CustomSplitInput[];
 }
 
 const USER_SELECT = {
@@ -83,7 +90,7 @@ export class SharedExpenseService {
 
     const splitType = data.splitType || "EQUAL";
     const amountDecimal = new Decimal(data.amount.toFixed(2));
-    const splitsData = this.calculateEqualSplits(uniqueIds, amountDecimal);
+    const splitsData = this.resolveSplits(splitType, uniqueIds, amountDecimal, data.splits);
 
     const created = await prisma.expense.create({
       data: {
@@ -297,7 +304,7 @@ export class SharedExpenseService {
 
     const splitType = data.splitType || "EQUAL";
     const amountDecimal = new Decimal(data.amount.toFixed(2));
-    const splitsData = this.calculateEqualSplits(uniqueIds, amountDecimal);
+    const splitsData = this.resolveSplits(splitType, uniqueIds, amountDecimal, data.splits);
 
     const updated = await prisma.$transaction(async (tx: any) => {
       await tx.expenseSplit.deleteMany({
@@ -361,6 +368,58 @@ export class SharedExpenseService {
       where: { id: expenseId },
       data: { deletedAt: new Date() },
     });
+  }
+
+  private static resolveSplits(
+    splitType: string,
+    participantIds: string[],
+    totalAmount: Decimal,
+    customSplits?: CustomSplitInput[]
+  ): { userId: string; shareAmount: Decimal }[] {
+    if (splitType.toUpperCase() === "EXACT") {
+      if (!customSplits || customSplits.length === 0) {
+        throw new AppError(400, "Splits are required when splitType is EXACT");
+      }
+
+      const participantSet = new Set(participantIds);
+      const seenUsers = new Set<string>();
+      let sumMinor = 0;
+
+      const resolved = customSplits.map((s) => {
+        if (!participantSet.has(s.userId)) {
+          throw new AppError(400, `Split user ${s.userId} is not in participantIds`);
+        }
+        if (seenUsers.has(s.userId)) {
+          throw new AppError(400, `Duplicate split entry for user ${s.userId}`);
+        }
+        seenUsers.add(s.userId);
+
+        const rawValue = s.shareAmount ?? s.amount;
+        if (rawValue === undefined || rawValue < 0) {
+          throw new AppError(400, `Invalid split amount for user ${s.userId}`);
+        }
+
+        const minor = Math.round(rawValue * 100);
+        sumMinor += minor;
+
+        return {
+          userId: s.userId,
+          shareAmount: new Decimal((minor / 100).toFixed(2)),
+        };
+      });
+
+      const totalMinor = Math.round(Number(totalAmount) * 100);
+      if (Math.abs(sumMinor - totalMinor) > 1) {
+        throw new AppError(
+          400,
+          `Sum of exact splits (${(sumMinor / 100).toFixed(2)}) must equal total expense amount (${totalAmount.toFixed(2)})`
+        );
+      }
+
+      return resolved;
+    }
+
+    return this.calculateEqualSplits(participantIds, totalAmount);
   }
 
   private static calculateEqualSplits(participantIds: string[], totalAmount: Decimal): { userId: string; shareAmount: Decimal }[] {
