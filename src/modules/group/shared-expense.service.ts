@@ -139,6 +139,11 @@ export class SharedExpenseService {
         include: {
           user: { select: USER_SELECT },
           paidBy: { select: USER_SELECT },
+          splits: {
+            include: {
+              user: { select: USER_SELECT },
+            },
+          },
           _count: { select: { splits: true } },
         },
         orderBy: { createdAt: "desc" },
@@ -159,6 +164,11 @@ export class SharedExpenseService {
       createdBy: e.user,
       participantCount: e._count.splits,
       splitType: e.splitType,
+      splits: e.splits.map((s) => ({
+        userId: s.userId,
+        user: s.user,
+        shareAmount: Number(s.shareAmount),
+      })),
       createdAt: e.createdAt,
     }));
 
