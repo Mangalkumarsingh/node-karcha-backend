@@ -1,6 +1,7 @@
 import { Decimal } from "@prisma/client/runtime/library";
 import { prisma } from "../../prisma";
 import { AppError } from "../../errors/AppError";
+import { sendGroupExpenseNotification } from "../../services/pushService";
 
 interface CustomSplitInput {
   userId: string;
@@ -50,7 +51,7 @@ export class SharedExpenseService {
     const [group, activeMembers] = await Promise.all([
       prisma.expenseGroup.findFirst({
         where: { id: groupId, archivedAt: null },
-        select: { id: true, currency: true },
+        select: { id: true, name: true, currency: true },
       }),
       prisma.groupMember.findMany({
         where: {
@@ -118,6 +119,25 @@ export class SharedExpenseService {
           },
         },
       },
+    });
+
+    const memberShares: Record<string, number> = {};
+    for (const s of created.splits) {
+      memberShares[s.userId] = Number(s.shareAmount);
+    }
+
+    const addedByName =
+      created.user?.name || created.user?.email || "Someone";
+
+    void sendGroupExpenseNotification({
+      groupId: group.id,
+      groupName: group.name,
+      expenseId: created.id,
+      addedByName,
+      title: created.title,
+      totalAmount: Number(created.amount),
+      excludeUserId: callerUserId,
+      memberShares,
     });
 
     return this.formatExpenseDetails(created);

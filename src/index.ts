@@ -6,6 +6,7 @@ import { userRouter } from "./modules/user/user.controller";
 import { expenseRouter } from "./modules/expense/expense.controller";
 import { groupRouter } from "./modules/group/group.controller";
 import { invitationRouter } from "./modules/invitation.controller";
+import { notificationRouter } from "./modules/notification/notification.controller";
 import { errorHandler } from "./errors/errorHandler";
 
 dotenv.config();
@@ -28,6 +29,7 @@ app.use("/api/v1/users", userRouter);
 app.use("/api/v1/expenses", expenseRouter);
 app.use("/api/v1/groups", groupRouter);
 app.use("/api/v1/invitations", invitationRouter);
+app.use("/api/v1/notifications", notificationRouter);
 
 // Health check
 app.get("/health", (req, res) => {
