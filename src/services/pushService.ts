@@ -1,17 +1,9 @@
-import type { ExpoPushMessage } from "expo-server-sdk";
 import { prisma } from "../prisma";
 
-let expoInstance: any = null;
-let ExpoClass: any = null;
+const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
-async function getExpo() {
-  if (!expoInstance) {
-    const dynamicImport = new Function("specifier", "return import(specifier)");
-    const mod = (await dynamicImport("expo-server-sdk")) as any;
-    ExpoClass = mod.default ?? mod.Expo;
-    expoInstance = new ExpoClass();
-  }
-  return { expo: expoInstance, Expo: ExpoClass };
+function isExpoPushToken(token: string): boolean {
+  return /^(ExponentPushToken|ExpoPushToken)\[.+\]$/.test(token);
 }
 
 export interface SendGroupExpenseNotificationParams {
@@ -64,11 +56,15 @@ export async function sendGroupExpenseNotification({
 
     if (deviceTokens.length === 0) return;
 
-    const { expo, Expo } = await getExpo();
-
-    const messages: ExpoPushMessage[] = [];
+    const messages: Array<{
+      to: string;
+      sound: string;
+      title: string;
+      body: string;
+      data: Record<string, string>;
+    }> = [];
     for (const dt of deviceTokens) {
-      if (!Expo.isExpoPushToken(dt.token)) {
+      if (!isExpoPushToken(dt.token)) {
         continue;
       }
 
@@ -91,10 +87,19 @@ export async function sendGroupExpenseNotification({
 
     if (messages.length === 0) return;
 
-    const chunks = expo.chunkPushNotifications(messages);
-    for (const chunk of chunks) {
+    for (let i = 0; i < messages.length; i += 100) {
+      const chunk = messages.slice(i, i + 100);
       try {
-        const tickets = await expo.sendPushNotificationsAsync(chunk);
+        const res = await fetch(EXPO_PUSH_URL, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Accept-encoding": "gzip, deflate",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(chunk),
+        });
+        const tickets = await res.json();
         console.log("[PushService] Expo tickets:", JSON.stringify(tickets));
       } catch (chunkErr) {
         console.error("[PushService] Failed to send notification chunk:", chunkErr);
