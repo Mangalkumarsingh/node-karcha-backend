@@ -129,7 +129,7 @@ export class SharedExpenseService {
     const addedByName =
       created.user?.name || created.user?.email || "Someone";
 
-    void sendGroupExpenseNotification({
+    await sendGroupExpenseNotification({
       groupId: group.id,
       groupName: group.name,
       expenseId: created.id,

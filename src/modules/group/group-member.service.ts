@@ -675,4 +675,46 @@ export class GroupMemberService {
       addedAt: f.createdAt,
     }));
   }
+
+  public static async addFriendByQr(callerUserId: string, friendUserId: string) {
+    if (callerUserId === friendUserId) {
+      throw new AppError(400, "You cannot add yourself as a friend");
+    }
+
+    const friend = await prisma.user.findUnique({
+      where: { id: friendUserId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phoneNumber: true,
+        profileImageUrl: true,
+      },
+    });
+
+    if (!friend) {
+      throw new AppError(404, "User not found");
+    }
+
+    const friendship = await prisma.friendship.upsert({
+      where: {
+        userId_friendId: {
+          userId: callerUserId,
+          friendId: friendUserId,
+        },
+      },
+      update: {},
+      create: {
+        userId: callerUserId,
+        friendId: friendUserId,
+      },
+    });
+
+    return {
+      friend: {
+        ...friend,
+        addedAt: friendship.createdAt,
+      },
+    };
+  }
 }

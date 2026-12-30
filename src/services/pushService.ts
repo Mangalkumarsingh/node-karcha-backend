@@ -6,8 +6,8 @@ let ExpoClass: any = null;
 
 async function getExpo() {
   if (!expoInstance) {
-    const mod = await import("expo-server-sdk");
-    ExpoClass = mod.default;
+    const mod = (await import("expo-server-sdk")) as any;
+    ExpoClass = mod.default ?? mod.Expo;
     expoInstance = new ExpoClass();
   }
   return { expo: expoInstance, Expo: ExpoClass };

@@ -24,6 +24,13 @@ const updateGroupSchema = z.object({
   currency: z.string().optional(),
 });
 
+const addFriendByQrSchema = z.object({
+  friendUserId: z.string().uuid("Invalid friendUserId").optional(),
+  userId: z.string().uuid("Invalid userId").optional(),
+}).refine((data) => data.friendUserId || data.userId, {
+  message: "friendUserId or userId is required",
+});
+
 const inviteMemberSchema = z.object({
   email: z.string().email("Invalid email address").optional(),
   phoneNumber: z.string().optional(),
@@ -86,6 +93,17 @@ groupRouter.get("/friends", async (req: Request, res: Response, next: NextFuncti
   try {
     const friends = await GroupMemberService.getFriends(req.user!.id);
     res.json({ friends });
+  } catch (error) {
+    next(error);
+  }
+});
+
+groupRouter.post("/friends/add-by-qr", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { friendUserId, userId } = addFriendByQrSchema.parse(req.body);
+    const targetUserId = (friendUserId || userId)!;
+    const result = await GroupMemberService.addFriendByQr(req.user!.id, targetUserId);
+    res.json(result);
   } catch (error) {
     next(error);
   }
