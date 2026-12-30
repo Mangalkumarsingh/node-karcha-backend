@@ -93,7 +93,8 @@ export async function sendGroupExpenseNotification({
     const chunks = expo.chunkPushNotifications(messages);
     for (const chunk of chunks) {
       try {
-        await expo.sendPushNotificationsAsync(chunk);
+        const tickets = await expo.sendPushNotificationsAsync(chunk);
+        console.log("[PushService] Expo tickets:", JSON.stringify(tickets));
       } catch (chunkErr) {
         console.error("[PushService] Failed to send notification chunk:", chunkErr);
       }
