@@ -6,7 +6,8 @@ let ExpoClass: any = null;
 
 async function getExpo() {
   if (!expoInstance) {
-    const mod = (await import("expo-server-sdk")) as any;
+    const dynamicImport = new Function("specifier", "return import(specifier)");
+    const mod = (await dynamicImport("expo-server-sdk")) as any;
     ExpoClass = mod.default ?? mod.Expo;
     expoInstance = new ExpoClass();
   }
